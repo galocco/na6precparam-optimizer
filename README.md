@@ -45,6 +45,34 @@ pip install -r requirements.txt
 
 ## Quick Start
 
+### Run one default reconstruction
+
+To establish a baseline from existing simulation output without sampling
+optimization parameters, run:
+
+```bash
+python3 run_default_reconstruction.py \
+    --simulation-dir results/na6p_optimization \
+    --param-ranges params/vt_ca_param_ranges.json5 \
+    --n-events 100 \
+    --workers 8
+```
+
+Use `--n-events -1` to reconstruct all events in the existing simulation.
+
+Set `--simulation-dir` to the directory containing the generated
+`na6pLayout.ini` and simulation ROOT files. The script runs one reconstruction
+with NA6P's default reconstruction parameters. It evaluates the existing VT efficiency minus time
+metric and writes the result to `results/default_reconstruction/metrics.json`.
+Each invocation replaces that directory's previous results. Use `--reco-ini` to supply reconstruction
+parameters, or `--metric-module` to select another metric. The script always uses
+NA6P's `na6prec_parallel` wrapper to process event chunks and merge their outputs
+before evaluating the metric. `--workers` defaults to 1; the wrapper must be on
+`PATH` or under `$NA6PROOT_ROOT/bin` or `$NA6PROOT_ROOT/scripts`.
+The `reco_options` section of `--param-ranges` selects the reconstruction steps;
+its `parameters` ranges are ignored, so parameter values stay at their defaults.
+
+
 ### 1. Prepare Your Configuration Files
 
 Ensure you have:

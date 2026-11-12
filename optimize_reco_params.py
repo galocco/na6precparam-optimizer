@@ -557,7 +557,10 @@ class INIParameterOptimizer:
                 # Preserve relative field-map/resource paths from the layout.
                 shutil.copy2(simulation_file, trial_file)
 
-    def run_reconstruction(self, reco_ini: Path, trial_dir: Path) -> float:
+    def run_reconstruction(
+        self, reco_ini: Path, trial_dir: Path, workers: int = 1,
+        parallel_script: Path | None = None,
+    ) -> float:
         """Run reconstruction in a private working directory for this trial."""
         trial_dir = trial_dir.resolve()
         trial_dir.mkdir(parents=True, exist_ok=True)
@@ -587,6 +590,14 @@ class INIParameterOptimizer:
                 [f"--{option_name}", self._format_cli_option_value(option_value)]
             )
 
+        if workers < 1:
+            raise ValueError("workers must be positive")
+        if parallel_script is not None:
+            event_args = [] if self.n_events == -1 else ["-n", str(self.n_events)]
+            cmd = [sys.executable, str(parallel_script), "--workers", str(workers),
+                   "--keep-worker-output", "--input-dir", str(trial_dir),
+                   *event_args, *cmd[2:]]
+
         logger.info("Running reconstruction in %s...", trial_dir)
         reconstruction_start = time.perf_counter()
         result = subprocess.run(
@@ -595,6 +606,22 @@ class INIParameterOptimizer:
             text=True,
             cwd=trial_dir,
         )
+        if parallel_script is not None and result.returncode == 0:
+            # The parallel wrapper captures stage logs separately. Preserve their
+            # total CPU time for metrics that read `CP time` from stdout.log.
+            kept = re.search(r"kept worker output:\s*(\S+)", result.stdout or "")
+            if kept:
+                worker_root = Path(kept.group(1))
+                cpu_time = 0.0
+                for worker_log in worker_root.rglob("na6prec.log"):
+                    cpu_time += sum(float(value) for value in re.findall(
+                        r"CP time\s+([0-9.]+)", worker_log.read_text(errors="replace")
+                    ))
+                cpu_time += sum(float(value) for value in re.findall(
+                    r"CP time\s+([0-9.]+)", result.stdout or ""
+                ))
+                result.stdout = f"CP time {cpu_time:.6f}\n" + (result.stdout or "")
+                shutil.rmtree(worker_root)
         logger.info(
             "Reconstruction in %s completed in %.3fs",
             trial_dir, time.perf_counter() - reconstruction_start,
