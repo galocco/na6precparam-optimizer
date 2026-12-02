@@ -176,6 +176,9 @@ def _normalize_param_spec(param_name: str, spec: Any) -> Dict[str, Any]:
     """Normalize a parameter spec from JSON/JSON5 into a dictionary."""
     if isinstance(spec, dict):
         if {"min", "max", "type"}.issubset(spec):
+            if str(spec["type"]).lower() in ("bool", "boolean"):
+                if type(spec["min"]) is not bool or type(spec["max"]) is not bool or spec["min"] > spec["max"]:
+                    raise ValueError(f"Boolean parameter '{param_name}' requires ordered boolean min and max")
             normalized_spec = {
                 "min": spec["min"],
                 "max": spec["max"],
@@ -195,11 +198,11 @@ def _normalize_param_spec(param_name: str, spec: Any) -> Dict[str, Any]:
 
     if isinstance(spec, (list, tuple)) and len(spec) == 3:
         min_value, max_value, param_type = spec
-        return {
+        return _normalize_param_spec(param_name, {
             "min": min_value,
             "max": max_value,
             "type": str(param_type),
-        }
+        })
 
     raise ValueError(
         f"Parameter '{param_name}' must be either an object with min/max/type or a 3-item array"
@@ -401,6 +404,9 @@ class INIParameterOptimizer:
         max_value = spec["max"]
         param_type = str(spec["type"]).lower()
 
+        if param_type in ("bool", "boolean"):
+            choices = [value for value in (False, True) if min_value <= value <= max_value]
+            return trial.suggest_categorical(param_name, choices)
         if param_type == "float":
             return trial.suggest_float(param_name, float(min_value), float(max_value))
         if param_type == "int":
@@ -477,7 +483,8 @@ class INIParameterOptimizer:
                 pattern = rf"^({re.escape(param_name)}(?:\[\d+\])?)\s*="
                 match = re.match(pattern, stripped_line)
                 if match:
-                    updated_lines.append(f"{match.group(1)}={param_value}\n")
+                    formatted_value = str(param_value).lower() if isinstance(param_value, bool) else str(param_value)
+                    updated_lines.append(f"{match.group(1)}={formatted_value}\n")
                     modified = True
                     break
 

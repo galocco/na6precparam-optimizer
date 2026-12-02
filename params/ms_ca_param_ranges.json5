@@ -6,10 +6,11 @@
     "doVTTracking": false,
     "allowHolesInVTTracks": false,
     "doMSTracking": true,
+    "rejectNearbyElectronHitsInMS": true,
     "doMatching": false
   },
   "simulation_options": {
-    "generator": "$NA6PROOT_ROOT/share/test/genDimuonBgEvent.C(1,\"Jpsi\")"
+    "generator": "$NA6PROOT_ROOT/share/test/genDimuonBgEvent.C(1,\"Jpsi\", 0, 6, 0, 6, true)"
   },
   "parameters": {
     "msNIterationsTrackerCA": {

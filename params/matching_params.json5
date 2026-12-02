@@ -1,5 +1,4 @@
 {
-  "objective": ["maximize"],
   "reco_options": {
     "doHitsToRecPoints": true,
     "doDigitsToRecPoints": true,
@@ -10,34 +9,88 @@
     "doMatching": true
   },
   "simulation_options": {
-    "generator": "$NA6PROOT_ROOT/share/test/genDimuonBgEvent.C+(1,\"Omega\")",
-    "hook": "$NA6PROOT_ROOT/share/test/testHooks.C",
+    "generator": "$NA6PROOT_ROOT/share/test/genVirtualPhotonBgEvent.C+(\"$NA6PROOT_ROOT/share/data/thermal_radiation_40GeV.root\",\"h3MPtY_HG_40GeV\")",
   },
   "parameters": {
-    "mtZMatching": {
-      "min": 38,
-      "max": 350,
-      "type": "float"
-    },
-    "mtMinTrackP": {
-      "min": 1.5,
-      "max": 3,
-      "type": "float"
-    },
-    "mtMaxChi2Match": {
-      "min": 10,
-      "max": 100,
-      "type": "float"
-    },
-    "mtMaxChi2Refit": {
-      "min": 10,
-      "max": 100,
-      "type": "float"
-    },
-    "mtPMatchWindow": {
+    "mtPrelDiffMargin2[0]": {
       "min": 0,
       "max": 5,
       "type": "float"
-    }
+    },
+    "mtPrelDiffMargin2[1]": {
+      "min": 0,
+      "max": 5,
+      "type": "float"
+    },
+    "mtPrelDiffMargin2[2]": {
+      "min": 0,
+      "max": 5,
+      "type": "float"
+    },
+    "mtPrelDiffMargin2[3]": {
+      "min": 0,
+      "max": 5,
+      "type": "float"
+    },
+    "mtPrelDiffMargin2[4]": {
+      "min": 0,
+      "max": 5,
+      "type": "float"
+    },
+    "mtMaxChi2NormRefit": {
+      "min": 0.625,
+      "max": 10,
+      "type": "float"
+    },
+    "mtMaxChi2Crude": {
+      "min": 6.25,
+      "max": 100,
+      "type": "float"
+    },
+    "mtMaxChi2Match": {
+      "min": 1.5,
+      "max": 24,
+      "type": "float"
+    },
+    "mtZMatching": {
+      "min": 10,
+      "max": 160,
+      "type": "float"
+    },
+    "mtMaxChi2TrCl": {
+      "min": 3,
+      "max": 48,
+      "type": "float"
+    },
+    "mtPrelCurveNSigma": {
+      "min": 4,
+      "max": 64,
+      "type": "float"
+    },
+    "mtNSigma2Crude[0]": {
+      "min": 2.25,
+      "max": 36,
+      "type": "float"
+    },
+    "mtNSigma2Crude[1]": {
+      "min": 2.25,
+      "max": 36,
+      "type": "float"
+    },
+    "mtNSigma2Crude[2]": {
+      "min": 2.25,
+      "max": 36,
+      "type": "float"
+    },
+    "mtNSigma2Crude[3]": {
+      "min": 2.25,
+      "max": 36,
+      "type": "float"
+    },
+    "mtNSigma2Crude[4]": {
+      "min": 2.25,
+      "max": 36,
+      "type": "float"
+    },
   }
 }

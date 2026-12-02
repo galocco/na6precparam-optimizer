@@ -6,6 +6,7 @@
     "doVTTracking": true,
     "allowHolesInVTTracks": true,
     "doMSTracking": false,
+    "rejectNearbyElectronHitsInMS": true,
     "doMatching": false
   },
   "simulation_options": {
