@@ -12,6 +12,7 @@ warnings.filterwarnings(
 warnings.filterwarnings("ignore", message=".*is experimental.*")
 
 import argparse
+import csv
 import importlib.util
 from itertools import combinations
 import json
@@ -36,6 +37,30 @@ from optuna.trial import Trial, TrialState
 
 logger = logging.getLogger(__name__)
 DEFAULT_RESULTS_DIR = (Path(__file__).resolve().parent / "results").resolve()
+
+
+def save_pareto_summary(trials, objective_names, output_path: Path) -> None:
+    """Save objective values and reconstruction parameters for the best trials."""
+    rows = []
+    parameter_names = set()
+    for trial in trials:
+        params = json.loads(trial.user_attrs.get("reconstructed_params", "{}")) or trial.params
+        parameter_names.update(params)
+        rows.append((trial, params))
+
+    parameter_names = sorted(parameter_names)
+    with output_path.open("w", newline="", encoding="utf-8") as csv_file:
+        writer = csv.writer(csv_file)
+        writer.writerow(
+            ["trial_number"]
+            + [f"objective:{name}" for name in objective_names]
+            + [f"param:{name}" for name in parameter_names]
+        )
+        for trial, params in rows:
+            writer.writerow(
+                [trial.number] + list(trial.values)
+                + [params.get(name, "") for name in parameter_names]
+            )
 
 
 def setup_logging(
@@ -1087,9 +1112,12 @@ def main():
     logger.info("%s", "=" * 80)
 
     is_multi = len(objectives) > 1
+    pareto = study.best_trials
+    summary_path = output_dir / "pareto_summary.csv"
+    save_pareto_summary(pareto, obj_names, summary_path)
+    logger.info("Pareto summary saved to: %s", summary_path)
 
     if is_multi:
-        pareto = study.best_trials
         if not pareto:
             logger.warning("No completed trials found. All trials were pruned or failed.")
             return
