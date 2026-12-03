@@ -1,11 +1,20 @@
 {
-  "reco_options": {
+  "one_time_reco": {
     "doHitsToRecPoints": true,
-    "doDigitsToRecPoints": true,
+    "doDigitsToRecPoints": false,
     "doTrackletVertex": false,
     "doVTTracking": true,
     "allowHolesInVTTracks": true,
     "doMSTracking": true,
+    "rejectNearbyElectronHitsInMS": true,
+    "doMatching": false
+  },
+  "reco_options": {
+    "doHitsToRecPoints": false,
+    "doDigitsToRecPoints": false,
+    "doTrackletVertex": false,
+    "doVTTracking": false,
+    "doMSTracking": false,
     "doMatching": true
   },
   "simulation_options": {
