@@ -23,6 +23,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -144,6 +145,11 @@ def load_param_ranges(config_path: str) -> Dict[str, Any]:
             "The 'reco_options' (or 'reconstruction_options') section must be a JSON object"
         )
     normalized["reco_options"] = reco_options
+
+    one_time_reco = data.get("one_time_reco", {})
+    if not isinstance(one_time_reco, dict):
+        raise ValueError("The 'one_time_reco' section must be a JSON object")
+    normalized["one_time_reco"] = one_time_reco
 
     simulation_options = data.get("simulation_options", data.get("sim_options", {}))
     if simulation_options is None:
@@ -541,6 +547,17 @@ class INIParameterOptimizer:
 
     def _prepare_trial_inputs(self, trial_dir: Path) -> None:
         """Expose simulation inputs without sharing writable reconstruction files."""
+        matching_only = (
+            self._format_cli_option_value(self.reco_options["doMatching"]).lower() in {"true", "1"}
+            and all(
+                self._format_cli_option_value(self.reco_options.get(option, False)).lower()
+                in {"false", "0"}
+                for option in (
+                    "doHitsToRecPoints", "doDigitsToRecPoints", "doTrackletVertex",
+                    "doVTTracking", "doMSTracking",
+                )
+            )
+        )
         for trial_file in trial_dir.glob("*.root"):
             # Unlinking a simulation input symlink leaves its source intact.
             trial_file.unlink()
@@ -550,8 +567,11 @@ class INIParameterOptimizer:
                 continue
             trial_file = trial_dir / simulation_file.name
             if simulation_file.suffix.lower() == ".root":
+                if matching_only and simulation_file.name == "TracksMatching.root":
+                    continue
                 if (
-                    simulation_file.name in {"MCKine.root", "geometry.root"}
+                    matching_only
+                    or simulation_file.name in {"MCKine.root", "geometry.root"}
                     or simulation_file.name.startswith(("Hits", "Digits"))
                 ):
                     # These files are only read by na6prec and by the metrics.
@@ -564,6 +584,81 @@ class INIParameterOptimizer:
                 # Preserve relative field-map/resource paths from the layout.
                 shutil.copy2(simulation_file, trial_file)
 
+    def _prepare_one_time_reco(
+        self, options: Dict[str, Any], reuse: bool, workers: int,
+    ) -> None:
+        """Run prerequisite reconstruction and record its ROOT outputs after success."""
+        marker = self.simulation_dir / "one_time_reco.json"
+        if reuse and marker.is_file():
+            try:
+                cached = json.loads(marker.read_text(encoding="utf-8"))
+                if not isinstance(cached, list):
+                    raise ValueError("Expected a list of cached ROOT files")
+                outputs = [self.simulation_dir / name for name in cached]
+            except (OSError, ValueError, TypeError):
+                outputs = []
+            if outputs and all(path.is_file() and path.suffix == ".root" for path in outputs):
+                logger.info("Reusing one-time reconstruction from %s", marker)
+                if any(path.parent != self.simulation_dir for path in outputs):
+                    self._publish_one_time_reco(outputs, marker)
+                return
+            logger.warning("Incomplete one-time reconstruction cache at %s", marker)
+
+        candidate = self._find_parallel_reconstruction()
+
+        setup_dir = Path(tempfile.mkdtemp(prefix=".one_time_reco-", dir=self.simulation_dir))
+        try:
+            self._execute_reconstruction(
+                self.reco_ini_template, setup_dir, options, workers=workers,
+                parallel_script=candidate, parallel_input_dir=self.simulation_dir,
+            )
+        except optuna.TrialPruned as error:
+            raise RuntimeError(
+                f"One-time reconstruction failed. See {setup_dir / 'reconstruction.log'}"
+            ) from error
+
+        outputs = [
+            path for path in sorted(setup_dir.glob("*.root"))
+            if path.is_file() and not path.is_symlink()
+        ]
+        if not outputs:
+            raise RuntimeError(f"One-time reconstruction produced no ROOT files. See {setup_dir}")
+        self._publish_one_time_reco(outputs, marker)
+        for path in setup_dir.iterdir():
+            if path.is_symlink():
+                path.unlink()
+
+    @staticmethod
+    def _find_parallel_reconstruction() -> Path:
+        candidate = shutil.which("na6prec_parallel") or shutil.which("na6prec_parallel.py")
+        if candidate is None and (root := os.environ.get("NA6PROOT_ROOT")):
+            for path in (
+                Path(root) / "bin" / "na6prec_parallel",
+                Path(root) / "scripts" / "na6prec_parallel.py",
+            ):
+                if path.is_file():
+                    candidate = str(path)
+                    break
+        if candidate is None:
+            raise FileNotFoundError("na6prec_parallel was not found. Load the NA6P environment.")
+
+        return Path(candidate).resolve()
+
+    def _publish_one_time_reco(self, outputs: list[Path], marker: Path) -> None:
+        """Publish merged files next to the simulation inputs, then mark completion."""
+        marker.unlink(missing_ok=True)
+        for path in outputs:
+            destination = self.simulation_dir / path.name
+            if path != destination:
+                path.replace(destination)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", prefix=".one_time_reco-", dir=self.simulation_dir,
+            delete=False,
+        ) as temporary:
+            json.dump([path.name for path in outputs], temporary, indent=2)
+            temporary.write("\n")
+        Path(temporary.name).replace(marker)
+
     def run_reconstruction(
         self, reco_ini: Path, trial_dir: Path, workers: int = 1,
         parallel_script: Path | None = None,
@@ -571,7 +666,18 @@ class INIParameterOptimizer:
         """Run reconstruction in a private working directory for this trial."""
         trial_dir = trial_dir.resolve()
         trial_dir.mkdir(parents=True, exist_ok=True)
-        reco_ini_path = Path(reco_ini).resolve()
+        self._prepare_trial_inputs(trial_dir)
+        self._execute_reconstruction(
+            reco_ini if self.reco_ini_template is not None else None,
+            trial_dir, self.reco_options, workers, parallel_script,
+        )
+        return self._evaluate_trial(trial_dir)
+
+    def _execute_reconstruction(
+        self, reco_ini: Path | None, trial_dir: Path, options: Dict[str, Any],
+        workers: int = 1, parallel_script: Path | None = None,
+        parallel_input_dir: Path | None = None,
+    ) -> None:
         generated_layout = self.simulation_dir / "na6pLayout.ini"
         if not generated_layout.exists():
             raise FileNotFoundError(
@@ -579,22 +685,22 @@ class INIParameterOptimizer:
                 "Run the simulation before reconstruction."
             )
 
-        self._prepare_trial_inputs(trial_dir)
+        input_config = "none" if parallel_input_dir is not None else str(trial_dir)
         cmd = [
             "na6prec",
             f"-l{self.n_events}",
             "--load-ini",
             str(generated_layout),
             "--configKeyValues",
-            f"keyval.input_dir={trial_dir};keyval.output_dir={trial_dir}",
+            f"keyval.input_dir={input_config};keyval.output_dir={trial_dir}",
         ]
 
-        if self.reco_ini_template is not None:
-            cmd[2:2] = ["--load-recoparam", str(reco_ini_path)]
+        if reco_ini is not None:
+            cmd[2:2] = ["--load-recoparam", str(Path(reco_ini).resolve())]
 
-        for option_name, option_value in self.reco_options.items():
+        for option_name, option_value in options.items():
             cmd.extend(
-                [f"--{option_name}", self._format_cli_option_value(option_value)]
+                [f"--{option_name.removeprefix('--')}", self._format_cli_option_value(option_value)]
             )
 
         if workers < 1:
@@ -602,7 +708,7 @@ class INIParameterOptimizer:
         if parallel_script is not None:
             event_args = [] if self.n_events == -1 else ["-n", str(self.n_events)]
             cmd = [sys.executable, str(parallel_script), "--workers", str(workers),
-                   "--keep-worker-output", "--input-dir", str(trial_dir),
+                   "--keep-worker-output", "--input-dir", str(parallel_input_dir or trial_dir),
                    *event_args, *cmd[2:]]
 
         logger.info("Running reconstruction in %s...", trial_dir)
@@ -666,6 +772,7 @@ class INIParameterOptimizer:
                 logger.error("Reconstruction failed with no stderr output.")
             raise optuna.TrialPruned()
 
+    def _evaluate_trial(self, trial_dir: Path) -> Any:
         try:
             wait_start = time.perf_counter()
             with self._metric_lock:
@@ -771,6 +878,7 @@ class INIParameterOptimizer:
         skip_simulation: bool = False,
         sampler_name: str = "tpe",
         directions: list[str] = None,
+        run_default: bool = False,
     ) -> optuna.Study:
         """Run the optimization.
 
@@ -787,13 +895,42 @@ class INIParameterOptimizer:
         effective_storage, effective_study_name, load_if_exists = (
             self._prepare_study_storage(study_name, storage)
         )
+        if (
+            skip_simulation
+            and not (self.simulation_dir / "na6pLayout.ini").is_file()
+            and (self.work_dir / "na6pLayout.ini").is_file()
+        ):
+            self.simulation_dir = self.work_dir
         logger.info("Study directory: %s", self.study_dir)
         logger.info("Simulation directory: %s", self.simulation_dir)
         if effective_storage and effective_storage.lower().startswith("sqlite:///"):
             logger.info("Study storage: %s (WAL mode)", effective_storage)
 
         if not skip_simulation:
+            if not self.sim_done:
+                (self.simulation_dir / "one_time_reco.json").unlink(missing_ok=True)
             self.run_simulation()
+
+        if options := param_config.get("one_time_reco"):
+            self._prepare_one_time_reco(options, reuse=skip_simulation, workers=n_jobs)
+
+        self.default_values = None
+        if run_default:
+            default_dir = self.work_dir / "default_reconstruction"
+            default_dir.mkdir(parents=True, exist_ok=True)
+            self._prepare_trial_inputs(default_dir)
+            try:
+                self._execute_reconstruction(
+                    None, default_dir, self.reco_options, workers=n_jobs,
+                    parallel_script=self._find_parallel_reconstruction(),
+                )
+                metric = self._evaluate_trial(default_dir)
+            except optuna.TrialPruned as error:
+                raise RuntimeError(f"Default reconstruction failed; see {default_dir}") from error
+            self.default_values = tuple(metric) if isinstance(metric, (tuple, list)) else (metric,)
+            (default_dir / "metrics.json").write_text(
+                json.dumps(self.default_values, indent=2) + "\n", encoding="utf-8"
+            )
 
         sampler_name = sampler_name.lower()
         if sampler_name == "tpe":
@@ -884,7 +1021,7 @@ def main():
     )
     parser.add_argument(
         "--skip-simulation", "-s", action="store_true",
-        help="Skip the simulation step (use with pre-generated simulation data)",
+        help="Reuse existing simulation data and any completed one_time_reco cache",
     )
     parser.add_argument(
         "--n-jobs", "-j", type=int, default=1,
@@ -906,6 +1043,10 @@ def main():
         help="Delete ROOT files from each trial directory after metric evaluation",
     )
 
+    parser.add_argument(
+        "--run-default", action="store_true",
+        help="Run default reconstruction for comparison in <work-dir>/default_reconstruction",
+    )
     args = parser.parse_args()
     log_level = logging.DEBUG if args.verbose else logging.INFO
     setup_logging(log_level=log_level)
@@ -935,6 +1076,7 @@ def main():
         skip_simulation=args.skip_simulation,
         sampler_name=args.sampler,
         directions=objectives,
+        run_default=args.run_default,
     )
     output_dir = optimizer.study_dir
     command_path = save_run_command(output_dir, args)
@@ -990,6 +1132,10 @@ def main():
                     label="Pareto front",
                 )
                 ax.legend()
+            if optimizer.default_values is not None:
+                ax.scatter(*optimizer.default_values, marker="*", s=200, color="gold",
+                           edgecolors="black", label="Default settings", zorder=5)
+                ax.legend()
             fig = ax.get_figure()
             fig.savefig(output_dir / "pareto_front.png", dpi=150, bbox_inches="tight")
             plt.close(fig)
@@ -1009,6 +1155,10 @@ def main():
                     *([trial.values[i] for trial in pareto] for i in indices),
                     color="tab:blue", label="Pareto solutions",
                 )
+                if optimizer.default_values is not None:
+                    ax.scatter(*(optimizer.default_values[i] for i in indices),
+                               marker="*", s=200, color="gold", edgecolors="black",
+                               label="Default settings")
                 ax.set_xlabel(obj_names[indices[0]])
                 ax.set_ylabel(obj_names[indices[1]])
                 ax.set_zlabel(obj_names[indices[2]])
@@ -1034,6 +1184,9 @@ def main():
                         [x for x, _ in front], [y for _, y in front],
                         color="tab:blue", zorder=3,
                     )
+                    if optimizer.default_values is not None:
+                        projection.scatter(optimizer.default_values[x_index], optimizer.default_values[y_index],
+                                           marker="*", s=200, color="gold", edgecolors="black", zorder=5)
                     projection.set_xlabel(obj_names[x_index])
                     projection.set_ylabel(obj_names[y_index])
                     projection.grid(alpha=0.2)
@@ -1068,6 +1221,10 @@ def main():
                     color="tab:blue", zorder=3,
                     label="Pareto solutions" if len(front) == 1 else None,
                 )
+                if optimizer.default_values is not None:
+                    ax.scatter(optimizer.default_values[x_index], optimizer.default_values[y_index],
+                               marker="*", s=200, color="gold", edgecolors="black",
+                               label="Default settings", zorder=5)
                 ax.set_xlabel(obj_names[x_index])
                 ax.set_ylabel(obj_names[y_index])
                 ax.legend()

@@ -370,6 +370,20 @@ Boolean parameters use `"type": "bool"` (or `"boolean"`). Use
 to the same boolean to fix the value. They are written to the reconstruction
 INI as lowercase `true` or `false`.
 
+Use `one_time_reco` to run reconstruction stages once with the base
+`--reco-ini` and `na6prec_parallel`. The wrapper receives `--n-jobs` as its
+worker count. Put the `na6prec` flags directly in that section and use
+`reco_options` for the flags to run in each trial. The optimizer saves the
+merged ROOT outputs alongside `Hits*.root` and `MCKine.root`. Matching-only
+trials read the shared ROOT inputs through symbolic links.
+See [the matching configuration](params/matching_params.json5) for an example
+that produces clusters and tracks once and runs matching in each trial.
+
+With `--skip-simulation`, the optimizer looks for `one_time_reco.json` in
+the simulation directory and reuses the ROOT files it records. If the file
+or any recorded output is missing, it runs the one-time stage on the existing
+simulation. Remove the marker to rebuild the cache after changing the setup
+flags, base INI, simulation inputs, or event range.
 
 ## Examples
 
